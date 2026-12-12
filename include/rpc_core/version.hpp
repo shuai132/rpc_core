@@ -1,7 +1,7 @@
 #pragma once
 
-#define RPC_CORE_VER_MAJOR 2
-#define RPC_CORE_VER_MINOR 1
+#define RPC_CORE_VER_MAJOR 3
+#define RPC_CORE_VER_MINOR 0
 #define RPC_CORE_VER_PATCH 0
 
 #define RPC_CORE_TO_VERSION(major, minor, patch) (major * 10000 + minor * 100 + patch)
