@@ -132,16 +132,18 @@ impl TcpChannel {
                             break;
                         }
                         select! {
+                            biased;
+                            _ = this.quit_notify.notified() => {
+                                break;
+                            },
                             goon = this.do_read_header(&mut read_half) => {
                                 if !goon {
                                     break;
                                 }
                             },
-                            _ = this.quit_notify.notified() => {
-                                break;
-                            },
                         }
                     }
+                    drop(read_half);
                     trace!("loop exit: read");
                     this.finish_loop();
                 });
@@ -154,16 +156,18 @@ impl TcpChannel {
                             break;
                         }
                         select! {
+                            biased;
+                            _ = this.quit_notify.notified() => {
+                                break;
+                            },
                             goon = this.do_read_data(&mut read_half) => {
                                 if !goon {
                                     break;
                                 }
                             },
-                            _ = this.quit_notify.notified() => {
-                                break;
-                            },
                         }
                     }
+                    drop(read_half);
                     trace!("loop exit: read");
                     this.finish_loop();
                 });
@@ -181,10 +185,11 @@ impl TcpChannel {
                     if let Some(data) = send_data {
                         let mut result = None;
                         select! {
+                            biased;
+                            _ = this.quit_notify.notified() => {},
                             write_ret = write_half.write_all(&data) => {
                                 result = write_ret.ok();
                             },
-                            _ = this.quit_notify.notified() => {},
                         }
                         if result.is_none() {
                             this.do_close();
@@ -198,20 +203,21 @@ impl TcpChannel {
                         this.send_queue_notify.notified().await;
                     }
                 }
+                drop(write_half);
                 trace!("loop exit: write");
-
-                let callback = this.on_close.borrow().clone();
-                if let Some(on_close) = callback {
-                    on_close();
-                }
                 this.finish_loop();
             });
         });
     }
 
     fn finish_loop(&self) {
-        self.active_loops.set(self.active_loops.get() - 1);
-        if self.active_loops.get() == 0 {
+        let remaining = self.active_loops.get() - 1;
+        self.active_loops.set(remaining);
+        if remaining == 0 {
+            let callback = self.on_close.borrow().clone();
+            if let Some(on_close) = callback {
+                on_close();
+            }
             self.close_finish_notify.notify_waiters();
         }
     }
@@ -228,18 +234,29 @@ impl TcpChannel {
     }
 
     async fn do_read_data(&self, read_half: &mut ReadHalf<TcpStream>) -> bool {
-        let mut buffer = vec![];
-        let read_result = read_half.read_buf(&mut buffer).await.ok();
-
-        if read_result.is_some() && !buffer.is_empty() {
-            let callback = self.on_data.borrow().clone();
-            if let Some(on_data) = callback {
-                on_data(buffer);
-            }
-            true
+        let max_size = self.config.borrow().max_body_size as usize;
+        let read_len = if max_size == 0 {
+            8192
         } else {
-            self.do_close();
-            false
+            max_size.min(8192)
+        };
+        let mut buffer = vec![0u8; read_len];
+        match read_half.read(&mut buffer).await {
+            Ok(0) | Err(_) => {
+                self.do_close();
+                false
+            }
+            Ok(read) => {
+                if !self.is_open() {
+                    return false;
+                }
+                buffer.truncate(read);
+                let callback = self.on_data.borrow().clone();
+                if let Some(on_data) = callback {
+                    on_data(buffer);
+                }
+                true
+            }
         }
     }
 
@@ -281,6 +298,9 @@ impl TcpChannel {
                     buffer.extend_from_slice(&chunk[..read]);
                 }
             }
+        }
+        if !self.is_open() {
+            return false;
         }
         let callback = self.on_data.borrow().clone();
         if let Some(on_data) = callback {
@@ -366,6 +386,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let channel = TcpChannel::new(Rc::new(RefCell::new(TcpConfig::new())));
+            *channel.is_open.borrow_mut() = true;
             let received = Rc::new(RefCell::new(Vec::new()));
             let output = received.clone();
             channel.on_data(move |body| output.borrow_mut().push(body));
@@ -378,9 +399,11 @@ mod tests {
             assert!(channel.do_read_body(&mut reader, 0).await);
             assert_eq!(reader, b"next");
             assert!(received.borrow()[1].is_empty());
-            *channel.is_open.borrow_mut() = true;
             assert!(!channel.do_read_body(&mut reader, 5).await);
             assert!(!channel.is_open());
+            assert_eq!(received.borrow().len(), 2);
+            // Closed channel must not deliver on_data even if bytes are ready.
+            assert!(!channel.do_read_body(&mut reader, 4).await);
             assert_eq!(received.borrow().len(), 2);
         });
     }

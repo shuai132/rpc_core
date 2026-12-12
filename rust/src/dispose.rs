@@ -13,12 +13,11 @@ impl Dispose {
     }
 
     pub fn dismiss(&mut self) {
-        for item in &self.requests {
+        for item in std::mem::take(&mut self.requests) {
             if let Some(request) = item.upgrade() {
                 request.cancel();
             }
         }
-        self.requests.clear();
     }
 }
 

@@ -3,7 +3,7 @@ use std::error::Error;
 use std::rc::{Rc, Weak};
 
 use log::debug;
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 
 use crate::net::config::TcpConfig;
 use crate::net::detail::tcp_channel::TcpChannel;
@@ -110,6 +110,10 @@ impl TcpClient {
         self.channel.close();
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.channel.is_open()
+    }
+
     pub fn stop(&self) {
         self.close();
     }
@@ -169,6 +173,13 @@ impl TcpClient {
         self.connecting.set(true);
         let generation = self.connect_generation.get();
         self.config.borrow_mut().init();
+        let (send_buf, recv_buf) = {
+            let config = self.config.borrow();
+            (
+                config.socket_send_buffer_size,
+                config.socket_recv_buffer_size,
+            )
+        };
         let host = self.host.borrow().clone();
         let port = *self.port.borrow();
 
@@ -189,7 +200,7 @@ impl TcpClient {
                 return;
             }
             debug!("connect_tcp: {host} {port}");
-            let result = TcpClient::connect_tcp(host, port).await;
+            let result = TcpClient::connect_tcp(host, port, send_buf, recv_buf).await;
             let Some(this) = this_weak.upgrade() else {
                 return;
             };
@@ -220,13 +231,33 @@ impl TcpClient {
     async fn connect_tcp(
         host: String,
         port: u16,
+        send_buf: u32,
+        recv_buf: u32,
     ) -> Result<TcpStream, Box<dyn Error + Send + Sync>> {
-        let host = if host == "localhost" {
-            "127.0.0.1"
-        } else {
-            host.as_str()
-        };
-        Ok(TcpStream::connect((host, port)).await?)
+        if send_buf == 0 && recv_buf == 0 {
+            return Ok(TcpStream::connect((host.as_str(), port)).await?);
+        }
+        let mut last_err = None;
+        for addr in tokio::net::lookup_host((host.as_str(), port)).await? {
+            let socket = if addr.is_ipv6() {
+                TcpSocket::new_v6()?
+            } else {
+                TcpSocket::new_v4()?
+            };
+            if send_buf != 0 {
+                socket.set_send_buffer_size(send_buf)?;
+            }
+            if recv_buf != 0 {
+                socket.set_recv_buffer_size(recv_buf)?;
+            }
+            match socket.connect(addr).await {
+                Ok(stream) => return Ok(stream),
+                Err(err) => last_err = Some(err),
+            }
+        }
+        Err(Box::new(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no resolved address")
+        })))
     }
 
     fn schedule_reconnect(&self) {

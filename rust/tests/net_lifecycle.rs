@@ -311,3 +311,164 @@ fn default_rpc_frame_limit_rejects_header_without_waiting_for_body() {
         client.close();
     });
 }
+
+#[test]
+fn completed_and_canceled_timers_do_not_block_local_set_shutdown() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let client = RpcClient::new(RpcConfigBuilder::new().build());
+                let (open_tx, mut opened) = tokio::sync::mpsc::unbounded_channel();
+                client.on_open(move |rpc| {
+                    open_tx.send(rpc).unwrap();
+                });
+                client.open("127.0.0.1", listener.local_addr().unwrap().port());
+                let (_peer, _) = listener.accept().await.unwrap();
+                let rpc = opened.recv().await.unwrap();
+                let req = rpc.cmd("pending");
+                req.timeout_ms(60_000).rsp(|_: String| {}).call().unwrap();
+                req.cancel();
+                client.stop();
+                assert!(!rpc.is_ready());
+                drop(client);
+                drop(rpc);
+            })
+            .await;
+        // All spawned timer tasks must be aborted so LocalSet finishes immediately.
+        timeout(Duration::from_millis(500), local)
+            .await
+            .expect("dangling timer tasks blocked LocalSet shutdown");
+    });
+}
+
+#[test]
+fn shared_rpc_server_rejects_second_client_while_paused() {
+    run(async {
+        let port = unused_port().await;
+        let shared_rpc = rpc_core::rpc::Rpc::new(None);
+        let server = RpcServer::new(
+            port,
+            RpcConfigBuilder::new()
+                .rpc(Some(shared_rpc.clone()))
+                .build(),
+        );
+        let (session_tx, mut sessions) = tokio::sync::mpsc::unbounded_channel();
+        server.on_session(move |session| {
+            session_tx.send(session).unwrap();
+        });
+        server.start();
+        tokio::task::yield_now().await;
+
+        let mut first = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let _first_session = sessions.recv().await.unwrap();
+        assert!(shared_rpc.is_ready());
+
+        // Pausing the logical session must not let another TCP peer attach to shared_rpc.
+        shared_rpc.set_ready(false);
+        let mut second = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
+        assert!(sessions.try_recv().is_err());
+
+        drop(first.shutdown().await);
+        drop(first);
+        server.stop();
+    });
+}
+
+#[test]
+fn server_callback_can_borrow_mut_session_rpc() {
+    run(async {
+        let port = unused_port().await;
+        let server = RpcServer::new(
+            port,
+            RpcConfigBuilder::new()
+                .socket_send_buffer_size(64 * 1024)
+                .socket_recv_buffer_size(64 * 1024)
+                .build(),
+        );
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
+        server.on_session(move |session_weak| {
+            let session = session_weak.upgrade().unwrap();
+            let sw = session_weak.clone();
+            let done_tx = done_tx.clone();
+            session
+                .rpc
+                .borrow()
+                .subscribe("echo", move |msg: String| -> String {
+                    let s = sw.upgrade().unwrap();
+                    let _guard = s.rpc.borrow_mut();
+                    done_tx.send(()).unwrap();
+                    msg
+                });
+        });
+        server.start();
+        tokio::task::yield_now().await;
+
+        let client = RpcClient::new(
+            RpcConfigBuilder::new()
+                .socket_send_buffer_size(64 * 1024)
+                .socket_recv_buffer_size(64 * 1024)
+                .build(),
+        );
+        let (open_tx, mut opened) = tokio::sync::mpsc::unbounded_channel();
+        client.on_open(move |rpc| {
+            open_tx.send(rpc).unwrap();
+        });
+        client.set_reconnect(10);
+        client.open("localhost", port);
+        let rpc = opened.recv().await.unwrap();
+        let reply = rpc.cmd("echo").msg("hi").future::<String>().await;
+        assert_eq!(reply.unwrap(), "hi");
+        done_rx.recv().await.unwrap();
+        client.close();
+        server.stop();
+    });
+}
+
+#[test]
+fn reconnect_close_in_expired_callback_suppresses_on_open() {
+    run(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = RpcClient::new(RpcConfigBuilder::new().build());
+        client.set_reconnect(1);
+
+        let opens = Rc::new(std::cell::Cell::new(0));
+        let opens_cb = opens.clone();
+        let (open_tx, mut opened) = tokio::sync::mpsc::unbounded_channel();
+        client.on_open(move |rpc| {
+            opens_cb.set(opens_cb.get() + 1);
+            open_tx.send(rpc).unwrap();
+        });
+        client.open("127.0.0.1", port);
+        let (peer1, _) = listener.accept().await.unwrap();
+        let rpc1 = opened.recv().await.unwrap();
+        assert_eq!(opens.get(), 1);
+
+        let client_weak = Rc::downgrade(&client);
+        rpc1.cmd("hold")
+            .rsp(|_: String| {})
+            .finally(move |status| {
+                if status == rpc_core::request::FinallyType::RpcExpired {
+                    if let Some(client) = client_weak.upgrade() {
+                        client.close();
+                    }
+                }
+            })
+            .call()
+            .unwrap();
+        drop(rpc1);
+        drop(peer1);
+
+        let (mut peer2, _) = listener.accept().await.unwrap();
+        assert_eq!(peer2.read(&mut [0]).await.unwrap(), 0);
+        tokio::task::yield_now().await;
+        assert_eq!(opens.get(), 1);
+    });
+}

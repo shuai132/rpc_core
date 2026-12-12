@@ -9,9 +9,13 @@ use rpc_core::rpc::Rpc;
 #[test]
 fn net_rpc() {
     std::env::set_var("RUST_LOG", "trace");
-    env_logger::init();
+    let _ = env_logger::try_init();
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
 
-    let thread_server = std::thread::spawn(|| {
+    let thread_server = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -29,7 +33,7 @@ fn net_rpc() {
                     });
 
                     let server = rpc_server::RpcServer::new(
-                        6666,
+                        port,
                         RpcConfigBuilder::new().rpc(Some(rpc.clone())).build(),
                     );
                     server.on_session(move |session| {
@@ -49,7 +53,7 @@ fn net_rpc() {
         });
     });
 
-    let thread_client = std::thread::spawn(|| {
+    let thread_client = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -76,7 +80,7 @@ fn net_rpc() {
 
                     // wait server ready
                     tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-                    client.open("localhost", 6666);
+                    client.open("localhost", port);
                     info!("client: start...");
 
                     tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;

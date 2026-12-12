@@ -11,7 +11,8 @@ use crate::request::FinallyType;
 use crate::type_def::{CmdType, SeqType};
 
 pub type TimeoutCb = dyn Fn();
-pub type TimerImpl = dyn Fn(u32, Box<TimeoutCb>);
+pub type TimerCancel = Box<dyn FnOnce()>;
+type CancellableTimerImpl = dyn Fn(u32, Box<TimeoutCb>) -> Option<TimerCancel>;
 
 type CmdHandle = Rc<dyn Fn(MsgWrapper) -> Option<MsgWrapper>>;
 pub type RspHandle = dyn Fn(MsgWrapper) -> bool;
@@ -21,13 +22,22 @@ struct PendingResponse {
     expired: Option<Rc<TimeoutCb>>,
     reset: Option<Rc<TimeoutCb>>,
     registration: u64,
+    cancel_timer: Option<TimerCancel>,
+}
+
+impl Drop for PendingResponse {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel_timer.take() {
+            cancel();
+        }
+    }
 }
 
 pub struct MsgDispatcher {
     conn: Weak<RefCell<dyn Connection>>,
     cmd_handle_map: HashMap<CmdType, CmdHandle>,
     rsp_handle_map: HashMap<SeqType, PendingResponse>,
-    timer_impl: Option<Rc<TimerImpl>>,
+    timer_impl: Option<Rc<CancellableTimerImpl>>,
     pub(crate) session_generation: u64,
     registration_id: u64,
     responses_paused: bool,
@@ -84,8 +94,11 @@ impl MsgDispatcher {
             std::mem::take(&mut dispatcher.rsp_handle_map)
         };
         // User completions may immediately register requests for the new session.
-        for (_, pending) in previous {
-            if let Some(reset) = pending.reset {
+        for (_, mut pending) in previous {
+            if let Some(cancel) = pending.cancel_timer.take() {
+                cancel();
+            }
+            if let Some(reset) = pending.reset.take() {
                 reset();
             }
         }
@@ -123,13 +136,14 @@ impl MsgDispatcher {
                     expired,
                     reset,
                     registration,
+                    cancel_timer: None,
                 },
             );
             (registration, dispatcher.timer_impl.clone())
         };
         if let Some(timer_impl) = timer_impl {
             let this_weak = Rc::downgrade(this);
-            timer_impl(
+            let cancel = timer_impl(
                 timeout_ms,
                 Box::new(move || {
                     let Some(this) = this_weak.upgrade() else {
@@ -167,6 +181,19 @@ impl MsgDispatcher {
                     }
                 }),
             );
+            if let Some(cancel) = cancel {
+                let mut dispatcher = this.borrow_mut();
+                if let Some(pending) = dispatcher
+                    .rsp_handle_map
+                    .get_mut(&seq)
+                    .filter(|pending| pending.registration == registration)
+                {
+                    pending.cancel_timer = Some(cancel);
+                } else {
+                    drop(dispatcher);
+                    cancel();
+                }
+            }
         } else {
             warn!("no timeout will cause memory leak!");
         }
@@ -192,7 +219,7 @@ impl MsgDispatcher {
             dispatcher.conn.upgrade().ok_or(FinallyType::RpcExpired)?
         };
         let payload = coder::serialize(msg).map_err(|_| FinallyType::RspSerializeError)?;
-        let sent = conn.borrow().send_package(payload);
+        let sent = crate::connection::send_package(&*conn, payload);
         if sent {
             Ok(())
         } else {
@@ -277,14 +304,28 @@ impl MsgDispatcher {
     where
         F: Fn(u32, Box<TimeoutCb>) + 'static,
     {
-        self.timer_impl = Some(Rc::new(timer_impl));
+        self.timer_impl = Some(Rc::new(move |ms, cb| {
+            timer_impl(ms, cb);
+            None
+        }));
+    }
+
+    #[cfg(feature = "net")]
+    pub(crate) fn set_cancellable_timer_impl<F>(&mut self, timer_impl: F)
+    where
+        F: Fn(u32, Box<TimeoutCb>) -> TimerCancel + 'static,
+    {
+        self.timer_impl = Some(Rc::new(move |ms, cb| Some(timer_impl(ms, cb))));
     }
 }
 
 impl Drop for MsgDispatcher {
     fn drop(&mut self) {
-        for (_, pending) in self.rsp_handle_map.drain() {
-            if let Some(expired) = pending.expired {
+        for (_, mut pending) in self.rsp_handle_map.drain() {
+            if let Some(cancel) = pending.cancel_timer.take() {
+                cancel();
+            }
+            if let Some(expired) = pending.expired.take() {
                 expired();
             }
         }

@@ -940,6 +940,44 @@ fn session_reset_after_inline_timeout_stops_retry() {
 }
 
 #[test]
+fn reentrant_connection_rebind_in_loopback_does_not_panic() {
+    let (a, b) = rpc_core::connection::LoopbackConnection::new();
+    let client = Rpc::new(Some(a.clone()));
+    let server = Rpc::new(Some(b.clone()));
+    client.set_ready(true);
+    let b_copy = b.clone();
+    server.subscribe("rebind", move |_: i32| -> i32 {
+        b_copy
+            .borrow_mut()
+            .set_send_package_impl(Box::new(|_| false));
+        7
+    });
+    client.cmd("rebind").msg(1).call().unwrap();
+}
+
+#[test]
+fn dispose_dismiss_does_not_double_cancel_on_panic() {
+    let f = PendingFixture::new();
+    let mut group = rpc_core::dispose::Dispose::new();
+    let count = Rc::new(std::cell::Cell::new(0));
+    let count_cb = count.clone();
+    let req = f.rpc.cmd("x");
+    req.rsp(|_: String| {})
+        .finally(move |_| {
+            count_cb.set(count_cb.get() + 1);
+            panic!("intentional unwind");
+        })
+        .add_to(&mut group)
+        .call()
+        .unwrap();
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        group.dismiss();
+    }));
+    assert!(res.is_err());
+    assert_eq!(count.get(), 1);
+}
+
+#[test]
 fn one_way_runs_handler_without_serializing_response() {
     struct Unused;
     impl serde::Serialize for Unused {

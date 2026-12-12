@@ -17,6 +17,7 @@ pub struct RpcClientImpl {
     connection: Rc<RefCell<dyn Connection>>,
     rpc: Option<Rc<Rpc>>,
     heartbeat: Option<Heartbeat>,
+    open_generation: u64,
 }
 
 pub struct RpcClient {
@@ -35,6 +36,7 @@ impl RpcClient {
                 connection: crate::connection::DefaultConnection::new(),
                 rpc: None,
                 heartbeat: None,
+                open_generation: 0,
             }),
         });
 
@@ -45,15 +47,16 @@ impl RpcClient {
             };
             let previous_heartbeat = this.inner.borrow_mut().heartbeat.take();
             drop(previous_heartbeat);
-            let previous_rpc = {
+            let (previous_rpc, generation) = {
                 let mut this = this.inner.borrow_mut();
+                this.open_generation = this.open_generation.wrapping_add(1);
                 let rpc = if let Some(rpc) = this.config.rpc.clone() {
                     this.connection = rpc.get_connection();
                     rpc
                 } else {
                     Rpc::new(Some(this.connection.clone()))
                 };
-                this.rpc.replace(rpc)
+                (this.rpc.replace(rpc), this.open_generation)
             };
 
             {
@@ -74,29 +77,42 @@ impl RpcClient {
                 this.inner.borrow().tcp_client.on_data(move |package| {
                     if let Some(this) = this_weak.upgrade() {
                         let connection = this.inner.borrow().connection.clone();
-                        connection.borrow().on_recv_package(package);
+                        crate::connection::recv_package(&*connection, package);
                     }
                 });
             }
 
-            this.inner.borrow_mut().rpc.as_ref().unwrap().set_timer(
-                |ms: u32, handle: Box<dyn Fn()>| {
-                    tokio::task::spawn_local(async move {
+            this.inner
+                .borrow_mut()
+                .rpc
+                .as_ref()
+                .unwrap()
+                .set_cancellable_timer(|ms: u32, handle: Box<dyn Fn()>| {
+                    let task = tokio::task::spawn_local(async move {
                         tokio::time::sleep(tokio::time::Duration::from_millis(ms as u64)).await;
                         handle();
                     });
-                },
-            );
+                    let abort = task.abort_handle();
+                    Box::new(move || abort.abort())
+                });
             {
                 let this_weak = this_weak.clone();
                 this.inner.borrow().tcp_client.on_close(move || {
                     let Some(this) = this_weak.upgrade() else {
                         return;
                     };
-                    let heartbeat = this.inner.borrow_mut().heartbeat.take();
+                    let (heartbeat, rpc, callback) = {
+                        let mut inner = this.inner.borrow_mut();
+                        (
+                            inner.heartbeat.take(),
+                            inner.rpc.clone(),
+                            inner.on_close.clone(),
+                        )
+                    };
                     drop(heartbeat);
-                    this.inner.borrow().rpc.as_ref().unwrap().set_ready(false);
-                    let callback = this.inner.borrow().on_close.clone();
+                    if let Some(rpc) = rpc {
+                        rpc.set_ready(false);
+                    }
                     if let Some(on_close) = callback {
                         on_close();
                     }
@@ -128,12 +144,18 @@ impl RpcClient {
             // Old pending completions may reconfigure the client. Finish binding
             // the new connection and release all borrows before running them.
             drop(previous_rpc);
-            let (callback, rpc) = {
+            let (still_open, callback, rpc) = {
                 let inner = this.inner.borrow();
-                (inner.on_open.clone(), inner.rpc.clone().unwrap())
+                (
+                    inner.open_generation == generation && inner.tcp_client.is_open(),
+                    inner.on_open.clone(),
+                    inner.rpc.clone(),
+                )
             };
-            if let Some(on_open) = callback {
-                on_open(rpc);
+            if still_open {
+                if let (Some(on_open), Some(rpc)) = (callback, rpc) {
+                    on_open(rpc);
+                }
             }
         });
 
@@ -156,7 +178,20 @@ impl RpcClient {
     }
 
     pub fn close(&self) {
-        self.inner.borrow().tcp_client.close();
+        let (heartbeat, tcp_client, rpc) = {
+            let mut inner = self.inner.borrow_mut();
+            inner.open_generation = inner.open_generation.wrapping_add(1);
+            (
+                inner.heartbeat.take(),
+                inner.tcp_client.clone(),
+                inner.rpc.clone(),
+            )
+        };
+        drop(heartbeat);
+        if let Some(rpc) = rpc {
+            rpc.set_ready(false);
+        }
+        tcp_client.close();
     }
 
     pub fn set_reconnect(&self, ms: u32) {
@@ -167,7 +202,7 @@ impl RpcClient {
         self.inner.borrow_mut().tcp_client.cancel_reconnect();
     }
 
-    pub fn stop(&mut self) {
+    pub fn stop(&self) {
         self.close();
     }
 

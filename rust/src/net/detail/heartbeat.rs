@@ -18,7 +18,7 @@ impl Heartbeat {
         timeout_ms: u32,
         close: impl Fn() + 'static,
     ) -> Option<Self> {
-        if interval_ms == 0 {
+        if interval_ms == 0 || timeout_ms == 0 {
             return None;
         }
         let weak = Rc::downgrade(rpc);

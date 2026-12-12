@@ -1,8 +1,9 @@
 use std::cell::RefCell;
+use std::net::SocketAddr;
 use std::rc::{Rc, Weak};
 
 use log::{debug, error};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::task::JoinHandle;
 
 use crate::net::config::TcpConfig;
@@ -35,11 +36,15 @@ impl TcpServer {
     pub fn start(&self) {
         self.config.borrow_mut().init();
         let port = *self.port.borrow();
-        let host = if self.config.borrow().enable_ipv6 {
-            "::"
-        } else {
-            "0.0.0.0"
+        let (enable_ipv6, send_buf, recv_buf) = {
+            let config = self.config.borrow();
+            (
+                config.enable_ipv6,
+                config.socket_send_buffer_size,
+                config.socket_recv_buffer_size,
+            )
         };
+        let host = if enable_ipv6 { "::" } else { "0.0.0.0" };
 
         let this_weak = self.this.borrow().clone();
 
@@ -52,7 +57,7 @@ impl TcpServer {
                 let _ = previous.await;
             }
             debug!("listen: [{host}]:{port}");
-            let listener = match TcpListener::bind((host, port)).await {
+            let listener = match Self::bind_listener(enable_ipv6, port, send_buf, recv_buf).await {
                 Ok(listener) => listener,
                 Err(err) => {
                     error!("Failed to listen on [{host}]:{port}: {err}");
@@ -74,11 +79,41 @@ impl TcpServer {
                             on_session(Rc::downgrade(&session));
                         }
                     }
-                    Err(err) => error!("Error accepting connection: {err}"),
+                    Err(err) => {
+                        error!("Error accepting connection: {err}");
+                        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+                    }
                 }
             }
         });
         *self.accept_task.borrow_mut() = Some(task);
+    }
+
+    async fn bind_listener(
+        enable_ipv6: bool,
+        port: u16,
+        send_buf: u32,
+        recv_buf: u32,
+    ) -> std::io::Result<TcpListener> {
+        if send_buf == 0 && recv_buf == 0 {
+            let host = if enable_ipv6 { "::" } else { "0.0.0.0" };
+            return TcpListener::bind((host, port)).await;
+        }
+        let (socket, addr) = if enable_ipv6 {
+            (TcpSocket::new_v6()?, SocketAddr::from(([0u16; 8], port)))
+        } else {
+            (TcpSocket::new_v4()?, SocketAddr::from(([0u8; 4], port)))
+        };
+        #[cfg(unix)]
+        socket.set_reuseaddr(true)?;
+        if send_buf != 0 {
+            socket.set_send_buffer_size(send_buf)?;
+        }
+        if recv_buf != 0 {
+            socket.set_recv_buffer_size(recv_buf)?;
+        }
+        socket.bind(addr)?;
+        socket.listen(1024)
     }
 
     pub fn stop(&self) {

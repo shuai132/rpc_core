@@ -115,6 +115,18 @@ impl Rpc {
             .set_timer_impl(timer_impl);
     }
 
+    #[cfg(feature = "net")]
+    pub(crate) fn set_cancellable_timer<F>(&self, timer_impl: F)
+    where
+        F: Fn(u32, Box<TimeoutCb>) -> crate::detail::msg_dispatcher::TimerCancel + 'static,
+    {
+        self.inner
+            .borrow()
+            .dispatcher
+            .borrow_mut()
+            .set_cancellable_timer_impl(timer_impl);
+    }
+
     pub fn set_ready(&self, ready: bool) {
         let dispatcher = {
             let mut inner = self.inner.borrow_mut();
@@ -248,7 +260,7 @@ impl Rpc {
             },
             msg.cmd
         );
-        let sent = connection.borrow().send_package(payload);
+        let sent = crate::connection::send_package(&*connection, payload);
         if !sent && request.matches_attempt(attempt.0, attempt.1) {
             self.unsubscribe_rsp(attempt.1);
         }
