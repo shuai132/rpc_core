@@ -51,7 +51,8 @@ class request : detail::noncopyable, public std::enable_shared_from_this<request
 
   template <typename T>
   request_s msg(T&& message) {
-    this->payload_ = serialize(std::forward<T>(message));
+    payload_ = serialize(std::forward<T>(message));
+    if (active_) active_->payload_replaced = true;
     return shared_from_this();
   }
 
@@ -313,6 +314,8 @@ class request : detail::noncopyable, public std::enable_shared_from_this<request
   void finish_response(finally_t type, F&& response) {
     if (!active_) return;
     auto completed = std::move(active_);
+    // Restore the borrowed payload before callbacks can reuse this request.
+    if (!completed->payload_replaced) payload_ = std::move(completed->payload);
     completed->completion = type;
     RPC_CORE_LOGD("on_finish: cmd:%s type:%s", completed->cmd.c_str(), finally_t_str(type));
     auto keeper = std::move(self_keeper_);
@@ -336,6 +339,7 @@ class request : detail::noncopyable, public std::enable_shared_from_this<request
     detail::shared_function<void()> timeout_cb;
     std::shared_ptr<std::function<void(finally_t)>> finally;
     bool is_ping;
+    bool payload_replaced = false;
     finally_t completion = finally_t::normal;
     enum class phase { waiting, sending, retry } state = phase::waiting;
   };

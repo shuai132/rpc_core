@@ -12,7 +12,7 @@ result<void> request::call(const rpc_s& rpc) {
   ++call_id_;
   if (rpc) rpc_ = rpc;
   active_ = std::make_shared<call_options>(call_options{
-      rpc_, cmd_, payload_, need_rsp_, rsp_handle_, timeout_ms_, timeout_cb_, finally_, is_ping_});
+      rpc_, cmd_, std::move(payload_), need_rsp_, rsp_handle_, timeout_ms_, timeout_cb_, finally_, is_ping_});
   retries_remaining_ = retry_count_;
   self_keeper_ = self;
   return send_attempt();

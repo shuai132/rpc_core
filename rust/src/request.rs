@@ -21,7 +21,7 @@ pub struct RequestImpl {
     pub(crate) active: Option<Rc<CallOptions>>,
     retries_remaining: i32,
     pub(crate) cmd: CmdType,
-    pub(crate) payload: Option<Vec<u8>>,
+    pub(crate) payload: Option<Rc<Vec<u8>>>,
     pub(crate) serialize_error: bool,
     pub(crate) need_rsp: bool,
     canceled: bool,
@@ -48,7 +48,7 @@ pub(crate) enum Phase {
 pub(crate) struct CallOptions {
     pub(crate) rpc: Option<Weak<Rpc>>,
     pub(crate) cmd: CmdType,
-    pub(crate) payload: Option<Vec<u8>>,
+    pub(crate) payload: Option<Rc<Vec<u8>>>,
     pub(crate) serialize_error: bool,
     pub(crate) need_rsp: bool,
     pub(crate) rsp_handle: Option<Rc<RspHandle>>,
@@ -141,7 +141,7 @@ impl Request {
         let payload = serde_json::to_vec(&msg);
         let mut inner = self.inner.borrow_mut();
         inner.serialize_error = payload.is_err();
-        inner.payload = payload.ok();
+        inner.payload = payload.ok().map(Rc::new);
         self
     }
 

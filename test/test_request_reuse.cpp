@@ -189,7 +189,22 @@ static void test_reused_callbacks_keep_mutable_state() {
   ASSERT((counts == std::vector<int>{1, 2, 3, 4}));
 }
 
+static void test_payload_reuse_and_empty_replacement() {
+  fixture f;
+  const std::string body(4096, 'a');
+  auto req = f.r->cmd("x")->msg(body)->mark_need_rsp();
+  ASSERT(req->call());
+  f.reply(0, "ok");
+  ASSERT(req->call());
+  req->msg(std::string{});
+  f.reply(1, "ok");
+  ASSERT(req->disable_rsp()->call());
+  ASSERT(detail::coder::deserialize(f.sent[1]).second.data == body);
+  ASSERT(detail::coder::deserialize(f.sent[2]).second.data.empty());
+}
+
 int main() {
+  test_payload_reuse_and_empty_replacement();
   test_reused_callbacks_keep_mutable_state();
   test_busy_keeps_original_call();
   test_cancel_and_stale_callbacks();

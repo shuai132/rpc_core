@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use bitflags::bitflags;
 use log::error;
 use serde_json::Error;
@@ -20,7 +22,7 @@ pub struct MsgWrapper {
     pub type_: MsgType,
     pub cmd: CmdType,
     pub data: Vec<u8>,
-    pub request_payload: Option<Vec<u8>>,
+    pub request_payload: Option<Rc<Vec<u8>>>,
 }
 
 impl MsgWrapper {

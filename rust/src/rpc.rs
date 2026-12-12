@@ -181,8 +181,8 @@ impl Rpc {
                 seq: request.seq,
                 type_,
                 cmd: options.cmd.clone(),
-                data: options.payload.clone().unwrap_or_default(),
-                request_payload: None,
+                data: Vec::new(),
+                request_payload: options.payload.clone(),
             };
 
             payload = coder::serialize(&msg).map_err(|_| FinallyType::ReqSerializeError)?;
