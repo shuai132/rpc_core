@@ -417,25 +417,26 @@ impl Request {
                 waker: None,
             })),
         };
-        let result_c1 = result.inner.clone();
-        let result_c2 = result.inner.clone();
+        // Reusing the builder must not overwrite a completed, unpolled future.
+        let response = Rc::downgrade(&result.inner);
+        let completion = response.clone();
         self.rsp(move |msg: R| {
-            let mut result = result_c1.borrow_mut();
-            result.result = Some(FutureRet {
-                type_: FinallyType::Normal,
-                result: Some(msg),
-            });
-        })
-        .finally(move |finally| {
-            let mut result = result_c2.borrow_mut();
-            if result.result.is_some() {
-                result.result.as_mut().unwrap().type_ = finally;
-            } else {
-                result.result = Some(FutureRet {
-                    type_: finally,
-                    result: None,
+            if let Some(inner) = response.upgrade() {
+                inner.borrow_mut().result.get_or_insert(FutureRet {
+                    type_: FinallyType::Normal,
+                    result: Some(msg),
                 });
             }
+        })
+        .finally(move |finally| {
+            let Some(inner) = completion.upgrade() else {
+                return;
+            };
+            let mut result = inner.borrow_mut();
+            result.result.get_or_insert(FutureRet {
+                type_: finally,
+                result: None,
+            });
             let waker = result.waker.take();
             drop(result);
             if let Some(waker) = waker {

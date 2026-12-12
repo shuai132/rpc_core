@@ -890,3 +890,18 @@ fn aborting_task_cancels_its_pending_rpc() {
         assert_eq!(f.sent.borrow().len(), 1);
     }));
 }
+
+#[test]
+fn reuse_before_poll_preserves_first_future_result() {
+    let f = PendingFixture::new();
+    let request = f.rpc.cmd("x");
+    let mut first = Box::pin(request.future::<String>());
+    assert!(poll_once(first.as_mut()).is_pending());
+    f.reply(0, "first");
+    request.call().unwrap();
+    f.reply(1, "second");
+    let Poll::Ready(result) = poll_once(first.as_mut()) else {
+        panic!("first future stayed pending");
+    };
+    assert_eq!(result.unwrap(), "first");
+}
