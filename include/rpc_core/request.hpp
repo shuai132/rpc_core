@@ -337,6 +337,7 @@ class request : detail::noncopyable, public std::enable_shared_from_this<request
     std::shared_ptr<std::function<void(finally_t)>> finally;
     bool is_ping;
     finally_t completion = finally_t::normal;
+    enum class phase { waiting, sending, retry } state = phase::waiting;
   };
   std::shared_ptr<call_options> active_;
   int retries_remaining_ = 0;

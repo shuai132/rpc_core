@@ -7,7 +7,7 @@ use crate::connection::{Connection, DefaultConnection};
 use crate::detail::coder;
 use crate::detail::msg_dispatcher::{MsgDispatcher, TimeoutCb};
 use crate::detail::msg_wrapper::{MsgType, MsgWrapper};
-use crate::request::{FinallyType, Request};
+use crate::request::{FinallyType, Phase, Request};
 use crate::type_def::SeqType;
 
 pub struct RpcImpl {
@@ -121,6 +121,10 @@ impl Rpc {
         dispatcher.borrow_mut().set_ready(ready);
     }
 
+    pub(crate) fn session_generation(&self) -> u64 {
+        self.inner.borrow().dispatcher.borrow().session_generation
+    }
+
     /// Start a new logical session, retaining subscriptions, readiness and sequence.
     /// Ordinary reconnects only change set_ready().
     pub fn reset_session(&self) {
@@ -225,7 +229,7 @@ impl Rpc {
                 })),
             );
         }
-        if !request.matches_attempt(attempt.0, attempt.1) {
+        if !request.matches_attempt(attempt.0, attempt.1) || options.phase.get() == Phase::Retry {
             return match options.completion.borrow().clone() {
                 None | Some(FinallyType::Normal) => Ok(()),
                 Some(error) => Err(error),

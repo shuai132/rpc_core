@@ -67,7 +67,10 @@ An overlapping `future()` returns `FinallyType::Busy` without replacing the
 original callbacks. Each accepted call snapshots its configuration. Builder
 changes configure the next call; retries retain the original payload, RPC and
 callbacks. A new call starts with the full configured retry budget, and retries
-invoke `finally` only once for the logical call. After `cancel()`, call
+invoke `finally` only once for the logical call. Timers that expire inline
+before sending returns retry iteratively; unlimited retries (`retry(-1)`)
+require asynchronous timers and finish with `FinallyType::Timeout` on inline
+expiry to avoid an infinite loop. After `cancel()`, call
 `reset_cancel()` before reusing the request.
 
 Dropping a polled, pending `future()` cancels its logical call, including retries.

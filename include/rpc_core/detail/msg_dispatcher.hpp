@@ -138,6 +138,10 @@ class msg_dispatcher : public std::enable_shared_from_this<msg_dispatcher>, nonc
     responses_paused_ = !ready;
   }
 
+  uint32_t session_generation() const {
+    return session_generation_;
+  }
+
   void reset_session() {
     ++session_generation_;
     // Detach all old registrations before callbacks can register new requests.

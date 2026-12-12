@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
@@ -37,6 +37,13 @@ pub struct Request {
     pub(crate) inner: RefCell<RequestImpl>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Phase {
+    Waiting,
+    Sending,
+    Retry,
+}
+
 // Builder changes configure the next call, including its retries.
 pub(crate) struct CallOptions {
     pub(crate) rpc: Option<Weak<Rpc>>,
@@ -49,6 +56,7 @@ pub(crate) struct CallOptions {
     pub(crate) timeout_cb: Option<Rc<TimeoutCb>>,
     finally: Option<Rc<dyn Fn(FinallyType)>>,
     pub(crate) is_ping: bool,
+    pub(crate) phase: Cell<Phase>,
     pub(crate) completion: RefCell<Option<FinallyType>>,
 }
 
@@ -203,6 +211,7 @@ impl Request {
                 timeout_cb: inner.timeout_cb.clone(),
                 finally: inner.finally.clone(),
                 is_ping: inner.is_ping,
+                phase: Cell::new(Phase::Waiting),
                 completion: RefCell::new(None),
             }));
             inner.retries_remaining = inner.retry_count;
@@ -227,16 +236,27 @@ impl Request {
             return Err(FinallyType::RpcExpired);
         };
 
-        if !r.is_ready() {
-            self.on_finish(FinallyType::RpcNotReady);
-            return Err(FinallyType::RpcNotReady);
-        }
-
-        self.inner.borrow_mut().seq = r.make_seq();
-        let sent = r.send_request(self.as_ref());
-        if self.inner.borrow().call_id != call_id || self.inner.borrow().active.is_none() {
-            return sent;
-        }
+        let generation = r.session_generation();
+        let sent = loop {
+            if !r.is_ready() {
+                self.on_finish(FinallyType::RpcNotReady);
+                return Err(FinallyType::RpcNotReady);
+            }
+            self.inner.borrow_mut().seq = r.make_seq();
+            options.phase.set(Phase::Sending);
+            let sent = r.send_request(self);
+            if self.inner.borrow().call_id != call_id || self.inner.borrow().active.is_none() {
+                return sent;
+            }
+            if options.phase.replace(Phase::Waiting) != Phase::Retry {
+                break sent;
+            }
+            // An inline timeout removes its registration before the timer returns.
+            if generation != r.session_generation() {
+                self.on_finish(FinallyType::SessionReset);
+                return Err(FinallyType::SessionReset);
+            }
+        };
         if let Err(error) = sent {
             self.on_finish(error.clone());
             return Err(error);
@@ -472,18 +492,20 @@ impl Request {
         if !self.matches_attempt(call_id, seq) || self.is_canceled() {
             return;
         }
-        let retry = {
-            let mut inner = self.inner.borrow_mut();
-            let retry = inner.retries_remaining == -1 || inner.retries_remaining > 0;
-            if inner.retries_remaining > 0 {
-                inner.retries_remaining -= 1;
-            }
-            retry
-        };
-        if retry {
-            let _ = self.send_attempt();
+        // Inline expiry must neither recurse nor spin indefinitely.
+        let inline_timeout = options.phase.get() == Phase::Sending;
+        let mut inner = self.inner.borrow_mut();
+        if inner.retries_remaining > 0 {
+            inner.retries_remaining -= 1;
+        } else if inner.retries_remaining != -1 || inline_timeout {
+            drop(inner);
+            return self.on_finish(FinallyType::Timeout);
+        }
+        drop(inner);
+        if inline_timeout {
+            options.phase.set(Phase::Retry);
         } else {
-            self.on_finish(FinallyType::Timeout);
+            let _ = self.send_attempt();
         }
     }
 

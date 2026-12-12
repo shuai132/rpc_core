@@ -28,7 +28,7 @@ pub struct MsgDispatcher {
     cmd_handle_map: HashMap<CmdType, CmdHandle>,
     rsp_handle_map: HashMap<SeqType, PendingResponse>,
     timer_impl: Option<Rc<TimerImpl>>,
-    session_generation: u64,
+    pub(crate) session_generation: u64,
     registration_id: u64,
     responses_paused: bool,
 }

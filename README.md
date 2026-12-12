@@ -138,6 +138,9 @@ replacing the active call's callbacks. Every accepted call snapshots its
 configuration. Builder changes configure the next call; retries retain the
 original payload, RPC and callbacks. Retries belong to the same logical call,
 consume a fresh retry budget for each new call, and invoke `finally` only once.
+Timers that expire inline before sending returns retry iteratively. Unlimited
+retries (`retry(-1)`) require asynchronous timers. Inline expiry in that mode
+finishes with `timeout` to avoid an infinite loop.
 Reused callbacks retain their mutable captures across calls. Replacing a callback
 configures a new instance for future calls; the active call keeps its old instance.
 After `cancel()`, use `reset_cancel()` before calling again. Asio `co_call()` also

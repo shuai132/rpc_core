@@ -202,6 +202,29 @@ static void test_timer_retains_mutable_state_between_calls() {
 }
 
 int main() {
+  {
+    auto r = rpc::create();
+    r->set_ready(true);
+    int count = 0;
+    bool inside = false;
+    r->set_timer([&](uint32_t, rpc::timeout_cb cb) {
+      ASSERT(!inside);
+      inside = true;
+      ++count;
+      cb();
+      inside = false;
+    });
+    auto req = r->cmd("x")->mark_need_rsp();
+    ASSERT(req->retry(100)->call().type == finally_t::timeout);
+    ASSERT(count == 101);
+    ASSERT(req->retry(-1)->call().type == finally_t::timeout);
+    ASSERT(count == 102);
+    r->set_timer([&](uint32_t, rpc::timeout_cb cb) {
+      cb();
+      r->reset_session();
+    });
+    ASSERT(req->retry(1)->call().type == finally_t::session_reset);
+  }
   test_timer_replacement_keeps_running_callable_alive();
   test_timer_retains_mutable_state_between_calls();
   test_synchronous_timer_cannot_send_completed_attempt();

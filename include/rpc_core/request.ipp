@@ -31,13 +31,25 @@ result<void> request::send_attempt() {
     on_finish(finally_t::rpc_expired);
     return {finally_t::rpc_expired};
   }
-  if (!r->is_ready()) {
-    on_finish(finally_t::rpc_not_ready);
-    return {finally_t::rpc_not_ready};
+  const auto generation = r->dispatcher_->session_generation();
+  result<void> sent{};
+  for (;;) {
+    if (!r->is_ready()) {
+      on_finish(finally_t::rpc_not_ready);
+      return {finally_t::rpc_not_ready};
+    }
+    seq_ = r->make_seq();
+    options->state = call_options::phase::sending;
+    sent = r->send_request(this);
+    if (call_id_ != call_id || !active_) return sent;
+    // An inline timeout removes its registration before the timer returns.
+    if (options->state != call_options::phase::retry) break;
+    if (generation != r->dispatcher_->session_generation()) {
+      on_finish(finally_t::session_reset);
+      return {finally_t::session_reset};
+    }
   }
-  seq_ = r->make_seq();
-  auto sent = r->send_request(this);
-  if (call_id_ != call_id || !active_) return sent;
+  options->state = call_options::phase::waiting;
   if (!sent) {
     on_finish(sent.type);
     return sent;
@@ -55,12 +67,15 @@ void request::on_timeout() {
   const auto seq = seq_;
   if (options->timeout_cb) options->timeout_cb();
   if (!matches_attempt(call_id, seq) || canceled_) return;
-  if (retries_remaining_ == -1 || retries_remaining_ > 0) {
-    if (retries_remaining_ > 0) --retries_remaining_;
-    send_attempt();
-  } else {
-    on_finish(finally_t::timeout);
+  // Inline expiry must neither recurse nor spin indefinitely.
+  const bool inline_timeout = options->state == call_options::phase::sending;
+  if (retries_remaining_ > 0) {
+    --retries_remaining_;
+  } else if (retries_remaining_ != -1 || inline_timeout) {
+    return on_finish(finally_t::timeout);
   }
+  if (inline_timeout) options->state = call_options::phase::retry;
+  else send_attempt();
 }
 
 request_s request::cancel() {

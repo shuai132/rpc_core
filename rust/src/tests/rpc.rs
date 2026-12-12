@@ -905,3 +905,36 @@ fn reuse_before_poll_preserves_first_future_result() {
     };
     assert_eq!(result.unwrap(), "first");
 }
+
+#[test]
+fn inline_timeouts_retry_without_recursion() {
+    let f = PendingFixture::new();
+    let count = Rc::new(RefCell::new(0));
+    let calls = count.clone();
+    f.rpc.set_timer(move |_, cb| {
+        let mut n = calls.borrow_mut();
+        *n += 1;
+        cb();
+    });
+    let request = f.rpc.cmd("x");
+    request.rsp(|_: String| {});
+    assert_eq!(request.retry(100).call(), Err(FinallyType::Timeout));
+    assert_eq!(*count.borrow(), 101);
+    assert_eq!(request.retry(-1).call(), Err(FinallyType::Timeout));
+    assert_eq!(*count.borrow(), 102);
+    assert!(f.sent.borrow().is_empty());
+}
+
+#[test]
+fn session_reset_after_inline_timeout_stops_retry() {
+    let f = PendingFixture::new();
+    let weak = Rc::downgrade(&f.rpc);
+    f.rpc.set_timer(move |_, cb| {
+        cb();
+        weak.upgrade().unwrap().reset_session();
+    });
+    let request = f.rpc.cmd("x");
+    request.rsp(|_: String| {}).retry(1);
+    assert_eq!(request.call(), Err(FinallyType::SessionReset));
+    assert!(f.sent.borrow().is_empty());
+}
