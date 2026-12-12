@@ -51,6 +51,9 @@ impl Rpc {
             Rc::new(move |msg: MsgWrapper| -> Option<MsgWrapper> {
                 if let Ok(value) = msg.unpack_as::<P>() {
                     let rsp: R = handle(value);
+                    if !msg.type_.contains(MsgType::NeedRsp) {
+                        return None;
+                    }
                     match MsgWrapper::make_rsp(msg.seq, rsp) {
                         Ok(rsp) => Some(rsp),
                         Err(error) => {

@@ -95,7 +95,9 @@ class rpc : detail::noncopyable, public std::enable_shared_from_this<rpc> {
       if (!r.first) return;
       auto rr = request_response_impl::create();
       rr->req = std::move(r.second);
-      rr->rsp = [weak = rr->weak_ptr(), reply = std::move(reply), state = std::make_shared<reply_state>(reply_state::idle)](Rsp rsp) -> result<void> {
+      rr->rsp = [weak = rr->weak_ptr(), reply = std::move(reply), need_rsp = bool(msg.type & detail::msg_wrapper::need_rsp),
+                 state = std::make_shared<reply_state>(reply_state::idle)](Rsp rsp) -> result<void> {
+        if (!need_rsp) return {finally_t::no_need_rsp};
         // Copies share state even after request_response expires. Keep captures
         // alive locally: sending may invoke callbacks that replace this function.
         auto shared_state = state;
@@ -185,7 +187,7 @@ class rpc : detail::noncopyable, public std::enable_shared_from_this<rpc> {
         auto r = msg.unpack_as<F_Param>();
         if (r.first) {
           auto response = handle(std::move(r.second));
-          reply(serialize(response));
+          if (msg.type & detail::msg_wrapper::need_rsp) reply(serialize(response));
         }
       });
     }
@@ -209,9 +211,9 @@ class rpc : detail::noncopyable, public std::enable_shared_from_this<rpc> {
   template <typename F>
   struct subscribe_helper<F, false, true> {
     void operator()(const cmd_type& cmd, F handle, detail::msg_dispatcher* dispatcher) {
-      dispatcher->subscribe_cmd(cmd, [handle = std::move(handle)](const detail::msg_wrapper&, detail::msg_dispatcher::reply_handle reply) mutable {
+      dispatcher->subscribe_cmd(cmd, [handle = std::move(handle)](const detail::msg_wrapper& msg, detail::msg_dispatcher::reply_handle reply) mutable {
         auto response = handle();
-        reply(serialize(response));
+        if (msg.type & detail::msg_wrapper::need_rsp) reply(serialize(response));
       });
     }
   };

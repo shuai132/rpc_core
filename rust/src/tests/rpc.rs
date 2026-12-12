@@ -938,3 +938,25 @@ fn session_reset_after_inline_timeout_stops_retry() {
     assert_eq!(request.call(), Err(FinallyType::SessionReset));
     assert!(f.sent.borrow().is_empty());
 }
+
+#[test]
+fn one_way_runs_handler_without_serializing_response() {
+    struct Unused;
+    impl serde::Serialize for Unused {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            panic!("unnecessary response serialization")
+        }
+    }
+    let (a, b) = rpc_core::connection::LoopbackConnection::new();
+    let client = Rpc::new(Some(a));
+    let server = Rpc::new(Some(b));
+    client.set_ready(true);
+    let called = Rc::new(std::cell::Cell::new(false));
+    let flag = called.clone();
+    server.subscribe("x", move |_: i32| {
+        flag.set(true);
+        Unused
+    });
+    client.cmd("x").msg(1).call().unwrap();
+    assert!(called.get());
+}

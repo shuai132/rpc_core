@@ -201,7 +201,35 @@ static void test_timer_retains_mutable_state_between_calls() {
   ASSERT((counts == std::vector<int>{1, 2}));
 }
 
+struct counted_response {
+  int* count;
+};
+
+serialize_oarchive& operator>>(const counted_response& value, serialize_oarchive& ar) {
+  ++*value.count;
+  return ar;
+}
+
+static void test_one_way_skips_serialization() {
+  auto pair = loopback_connection::create();
+  auto client = rpc::create(pair.first);
+  auto server = rpc::create(pair.second);
+  client->set_ready(true);
+  int calls = 0, serialized = 0;
+  server->subscribe("a", [&] { ++calls; return counted_response{&serialized}; });
+  server->subscribe("b", [&](int) { ++calls; return counted_response{&serialized}; });
+  server->subscribe("c", [&](request_response<int, counted_response> rr) {
+    ++calls;
+    ASSERT(rr->rsp({&serialized}).type == finally_t::no_need_rsp);
+  });
+  for (auto cmd : {"a", "b", "c"}) client->call(cmd, 1);
+  ASSERT(calls == 3 && serialized == 0);
+  client->cmd("a")->mark_need_rsp()->call();
+  ASSERT(calls == 4 && serialized == 1);
+}
+
 int main() {
+  test_one_way_skips_serialization();
   {
     auto r = rpc::create();
     r->set_ready(true);
