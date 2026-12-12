@@ -18,18 +18,15 @@ class coder {
     if (msg.cmd.size() > (std::numeric_limits<uint16_t>::max)()) {
       return {false, {}};
     }
+    const auto& data = msg.request_payload ? *msg.request_payload : msg.data;
     std::string payload;
-    payload.reserve(PayloadMinLen + msg.cmd.size() + msg.data.size());
+    payload.reserve(PayloadMinLen + msg.cmd.size() + data.size());
     payload.append((char*)&msg.seq, 4);
     auto cmd_len = (uint16_t)msg.cmd.length();
     payload.append((char*)&cmd_len, 2);
     payload.append((char*)msg.cmd.data(), cmd_len);
     payload.append((char*)&msg.type, 1);
-    if (msg.request_payload) {
-      payload.append(*msg.request_payload);
-    } else {
-      payload.append(msg.data);
-    }
+    payload.append(data);
     return {true, std::move(payload)};
   }
 

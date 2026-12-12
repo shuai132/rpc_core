@@ -28,6 +28,11 @@ int main() {
   auto decoded = coder::deserialize(payload.second);
   ASSERT(decoded.first && decoded.second.seq == msg.seq && decoded.second.cmd == msg.cmd && decoded.second.type == msg.type && decoded.second.data == msg.data);
 
+  const std::string body(4096, 'b');
+  msg.request_payload = &body;
+  ASSERT(coder::deserialize(coder::serialize(msg).second).second.data == body);
+  msg.request_payload = nullptr;
+
   // Payload data may be empty, but an incomplete header is invalid.
   for (size_t size = 0; size < payload.second.size() - msg.data.size(); ++size) {
     decoded = coder::deserialize(payload.second.substr(0, size));
