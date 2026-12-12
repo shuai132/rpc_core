@@ -80,6 +80,28 @@ void test_plugin() {
     ASSERT(b.id == a.id);
     ASSERT(b.name == a.name);
     ASSERT(b.age == a.age);
+
+    // Reusing a NativeTable target must clear omitted/empty fields.
+    msg::FbMsgT empty;
+    empty.id = 2;
+    ASSERT(deserialize(serialize(empty), b));
+    ASSERT(b.id == 2 && b.name.empty() && b.age == 0);
+
+    // Plugins must reject null, empty, or already-errored archives safely.
+    serialize_iarchive null_ia(nullptr, 10);
+    ASSERT((b << null_ia).error);
+    nlohmann::json j;
+    serialize_iarchive null_j(nullptr, 10);
+    ASSERT((j << null_j).error);
+    JsonType jt;
+    serialize_iarchive null_jt(nullptr, 10);
+    ASSERT((jt << null_jt).error);
+    std::vector<msg::FbMsgT> fbs;
+    std::vector<nlohmann::json> jsons;
+    std::vector<JsonType> jts;
+    ASSERT(!deserialize(std::string("\x01\x01", 2), fbs));
+    ASSERT(!deserialize(std::string("\x01\x01", 2), jsons));
+    ASSERT(!deserialize(std::string("\x01\x01", 2), jts));
   }
 }
 

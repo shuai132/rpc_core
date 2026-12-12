@@ -35,7 +35,7 @@ struct auto_size_type {
 
     std::string ret;
     ret.resize(1 + effective_bytes);
-    auto data = (uint8_t*)ret.data();
+    auto data = reinterpret_cast<uint8_t*>(&ret[0]);
     data[0] = effective_bytes;
     memcpy(data + 1, &value_tmp, effective_bytes);
     if (value < 0) {

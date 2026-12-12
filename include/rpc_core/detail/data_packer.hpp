@@ -23,7 +23,8 @@ class data_packer : detail::noncopyable {
     if (size > max_body_size_) {
       return false;
     }
-    auto ret = cb(&size, 4);
+    const uint32_t body_size = static_cast<uint32_t>(size);
+    auto ret = cb(&body_size, sizeof(body_size));
     if (!ret) return false;
     ret = cb(data, size);
     if (!ret) return false;
@@ -37,8 +38,10 @@ class data_packer : detail::noncopyable {
       RPC_CORE_LOGW("size > max_body_size: %zu > %u", size, max_body_size_);
       return payload;
     }
-    payload.insert(0, (char *)&size, 4);
-    payload.insert(payload.size(), (char *)data, size);
+    const uint32_t body_size = static_cast<uint32_t>(size);
+    payload.reserve(sizeof(body_size) + size);
+    payload.append(reinterpret_cast<const char *>(&body_size), sizeof(body_size));
+    if (size != 0) payload.append(static_cast<const char *>(data), size);
     return payload;
   }
 
@@ -98,7 +101,8 @@ class data_packer : detail::noncopyable {
         }
       }
 
-      const auto count = std::min(size, body_size_ - buffer_.size());
+      const uint32_t remaining = body_size_ - static_cast<uint32_t>(buffer_.size());
+      const size_t count = (size < remaining) ? size : static_cast<size_t>(remaining);
       buffer_.append(bytes, count);
       bytes += count;
       size -= count;

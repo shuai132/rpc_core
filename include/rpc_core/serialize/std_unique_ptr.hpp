@@ -9,8 +9,8 @@ namespace detail {
 template <typename T>
 struct is_std_unique_ptr : std::false_type {};
 
-template <typename... Args>
-struct is_std_unique_ptr<std::unique_ptr<Args...>> : std::true_type {};
+template <typename T>
+struct is_std_unique_ptr<std::unique_ptr<T>> : std::integral_constant<bool, !std::is_array<T>::value> {};
 
 }  // namespace detail
 

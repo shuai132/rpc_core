@@ -21,16 +21,6 @@ inline serialize_oarchive& operator>>(const serialize_oarchive& t, serialize_oar
   return oa;
 }
 
-inline serialize_oarchive& operator>>(serialize_oarchive&& t, serialize_oarchive& oa) {
-  if (oa.data.empty()) {
-    oa.data = std::move(t.data);
-    return oa;
-  }
-  oa.data.append(detail::auto_size(t.data.size()).serialize());
-  oa.data.append(t.data);
-  return oa;
-}
-
 struct serialize_iarchive : detail::noncopyable {
   serialize_iarchive() = default;
   explicit serialize_iarchive(const detail::string_view& sv) : data(sv.data()), size(sv.size()) {}

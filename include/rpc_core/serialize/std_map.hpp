@@ -47,6 +47,7 @@ serialize_iarchive& operator<<(T& t, serialize_iarchive& ia) {
     Item item{};
     serialize_iarchive tmp;
     tmp << ia;
+    if (ia.error) break;
     item << tmp;
     if (tmp.error) {
       ia.error = true;

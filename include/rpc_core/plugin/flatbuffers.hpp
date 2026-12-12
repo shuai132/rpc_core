@@ -21,14 +21,20 @@ serialize_oarchive& operator>>(const T& t, serialize_oarchive& oa) {
 template <typename T, typename std::enable_if<std::is_base_of<::flatbuffers::NativeTable, T>::value, int>::type = 0>
 serialize_iarchive& operator<<(T& t, serialize_iarchive& ia) {
   using TableType = typename T::TableType;
+  if (!ia.require(ia.size) || ia.size == 0) {
+    ia.error = true;
+    return ia;
+  }
 
-  flatbuffers::Verifier verifier((uint8_t*)ia.data, ia.size);
+  flatbuffers::Verifier verifier(reinterpret_cast<const uint8_t*>(ia.data), ia.size);
   bool ok = verifier.VerifyBuffer<TableType>();
   if (!ok) {
     ia.error = true;
     return ia;
   }
-  flatbuffers::GetRoot<TableType>(ia.data)->UnPackTo(&t);
+  T unpacked{};
+  flatbuffers::GetRoot<TableType>(ia.data)->UnPackTo(&unpacked);
+  t = std::move(unpacked);
   return ia;
 }
 

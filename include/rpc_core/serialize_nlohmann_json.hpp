@@ -13,6 +13,7 @@ inline std::string serialize(T&& t) {
 
 template <typename T>
 inline bool deserialize(const detail::string_view& data, T& t) {
+  if (data.size() == 0 || data.data() == nullptr) return false;
   try {
     t = nlohmann::json::parse(data.data(), data.data() + data.size()).get<T>();
     return true;

@@ -8,6 +8,18 @@
 
 namespace rpc_core_test {
 
+struct GuardedItem {
+  static int& calls() {
+    static int count = 0;
+    return count;
+  }
+};
+
+inline rpc_core::serialize_iarchive& operator<<(GuardedItem&, rpc_core::serialize_iarchive& ia) {
+  ++GuardedItem::calls();
+  return ia;
+}
+
 static size_t last_serialize_size = 0;
 
 template <typename T, typename R>
@@ -712,6 +724,9 @@ void test_serialize() {
     ASSERT(!rpc_core::deserialize(std::string("\x01\x01", 2), list));
     rpc_core::binary_wrap binary;
     ASSERT(!rpc_core::deserialize(std::string("\x01\x05", 2), binary));
+    ASSERT(binary.size == 0 && binary.data == nullptr);
+    auto empty_binary = rpc_core::serialize(rpc_core::binary_wrap{});
+    ASSERT(rpc_core::deserialize(empty_binary, binary) && binary.size == 0);
     bool flag = false;
     ASSERT(rpc_core::serialize(true) == std::string(1, '\x01'));
     ASSERT(rpc_core::serialize(false) == std::string(1, '\x00'));
@@ -721,6 +736,52 @@ void test_serialize() {
     ASSERT(!flag);
     ASSERT(rpc_core::deserialize(std::string(1, '\x02'), flag));
     ASSERT(flag);
+  }
+
+  // Pair reference deserialization, archive rvalue framing, enum bounds, unique_ptr deleters, and container error guards.
+  {
+    int a = 0;
+    std::string s = "old";
+    std::pair<int&, std::string&> ref_pair(a, s);
+    ASSERT(rpc_core::deserialize(rpc_core::serialize(std::make_pair(7, std::string("ok"))), ref_pair));
+    ASSERT(a == 7 && s == "ok");
+    ASSERT(!rpc_core::deserialize(std::string("\x01\x05", 2), ref_pair));
+    ASSERT(a == 7 && s == "ok");
+
+    rpc_core::serialize_oarchive inner;
+    int(42) >> inner;
+    auto wire = rpc_core::serialize(std::move(inner));
+    rpc_core::serialize_iarchive outer_ia(wire), inner_ia;
+    inner_ia << outer_ia;
+    int decoded_inner = 0;
+    decoded_inner << inner_ia;
+    ASSERT(!outer_ia.error && !inner_ia.error && decoded_inner == 42);
+
+    enum class SignedByte : int8_t { Neg = -1, Pos = 5 };
+    enum class UnsignedByte : uint8_t { Zero = 0, Max = 255 };
+    SignedByte sb = SignedByte::Pos;
+    auto neg_wire = rpc_core::serialize(SignedByte::Neg);
+    ASSERT(neg_wire.size() == 2);
+    ASSERT(rpc_core::deserialize(neg_wire, sb) && sb == SignedByte::Neg);
+    UnsignedByte ub = UnsignedByte::Max;
+    ASSERT(!rpc_core::deserialize(rpc_core::serialize(int(256)), ub) && ub == UnsignedByte::Max);
+    ASSERT(!rpc_core::deserialize(neg_wire, ub) && ub == UnsignedByte::Max);
+    ASSERT(!rpc_core::deserialize(std::string(), sb) && sb == SignedByte::Neg);
+
+    struct CustomDeleter {
+      void operator()(int* p) const { delete p; }
+    };
+    static_assert(!rpc_core::detail::is_std_unique_ptr<std::unique_ptr<int, CustomDeleter>>::value, "");
+    static_assert(!rpc_core::detail::is_std_unique_ptr<std::unique_ptr<int[]>>::value, "");
+
+    GuardedItem::calls() = 0;
+    std::vector<GuardedItem> vec;
+    std::forward_list<GuardedItem> flist;
+    std::array<GuardedItem, 1> arr;
+    ASSERT(!rpc_core::deserialize(std::string("\x01\x01", 2), vec));
+    ASSERT(!rpc_core::deserialize(std::string("\x01\x01", 2), flist));
+    ASSERT(!rpc_core::deserialize(std::string("\x01\x01", 2), arr));
+    ASSERT(GuardedItem::calls() == 0);
   }
 }
 

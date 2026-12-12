@@ -94,6 +94,7 @@ static void test_empty_body() {
   };
 
   auto empty = packer.pack(std::string{});
+  ASSERT(packer.pack(nullptr, 0) == empty);
   auto nonempty = packer.pack(std::string("next"));
   packer.feed(empty.data(), empty.size());
   ASSERT(received.size() == 1);

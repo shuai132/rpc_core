@@ -246,6 +246,11 @@ a signed intermediate. Older versions encoded those values as negative counts;
 applications using that range must upgrade both peers and migrate stored values.
 The encoding of counts from zero through `INTMAX_MAX` is unchanged.
 
+Enum values are range-checked against `std::underlying_type<T>::type` on decode
+and use signed encoding for signed underlying types. Non-negative values are
+unchanged; applications serializing negative enum values must upgrade both peers
+and migrate stored values.
+
 ### Why design a new serialization
 
 Fist of all, I want to keep `rpc_core` library standalone, without any dependencies, except for STL.
